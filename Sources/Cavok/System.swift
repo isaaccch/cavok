@@ -19,6 +19,7 @@ struct MachineReport: Sendable {
     var routeInterface: String?
     var routeIsTunnel = false
     var routeIsPhysical = false
+    var routeIsCarrierGradeNat = false
     var routeError: String?
     var ipv6RouteInterface: String?
     var ipv6RouteIsPhysical = false
@@ -108,6 +109,26 @@ enum System {
     @discardableResult
     static func terminateProtectedApps(force: Bool) -> [String] {
         quitApps(protectedApps(), force: force)
+    }
+
+    /// SIGTERM, wait up to `wait` seconds for that captured set, then SIGKILL survivors.
+    /// Sleep calls this on the main queue and the notification waits for it to return.
+    @MainActor
+    @discardableResult
+    static func terminateProtectedThenForce(wait: TimeInterval) -> [String] {
+        let pids = ProcessTable.protectedPids()
+        let labels = terminateProtected(force: false)
+        guard !labels.isEmpty else { return [] }
+        let deadline = Date().addingTimeInterval(wait)
+        while Date() < deadline,
+              pids.contains(where: { kill($0, 0) == 0 }) || !protectedApps().isEmpty {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        for pid in pids where kill(pid, 0) == 0 {
+            kill(pid, SIGKILL)
+        }
+        terminateProtectedApps(force: true)
+        return labels
     }
 
     /// The process-table scan and `kill`, with no AppKit. The kill loop runs this off the main actor.
@@ -287,9 +308,7 @@ enum FileReplace {
 enum HomeFiles {
     nonisolated static func scan(_ home: URL) -> [ShellHit] {
         ShellCleaner.fileNames.flatMap { name in
-            let url = home.appendingPathComponent(name)
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [ShellHit]() }
-            return ShellCleaner.hits(in: text, file: name)
+            ShellCleaner.hits(at: home.appendingPathComponent(name), file: name)
         }
     }
 
@@ -418,6 +437,12 @@ enum Machine {
         )
     }
 
+    nonisolated private static func street(_ name: String?, hardware: Set<String>, carrierGrade: Set<String>) -> Bool {
+        guard let name else { return false }
+        if carrierGrade.contains(name) { return true }
+        return RouteParse.isPhysical(name, hardware: hardware)
+    }
+
     nonisolated private static func traceField(_ name: String, _ result: Exec) -> String? {
         guard result.code == 0 else { return nil }
         return TraceParse.field(name, in: result.stdout)
@@ -430,6 +455,7 @@ enum Machine {
         async let route4 = System.routeLookup(RouteQuery.ipv4Destination)
         async let route6 = System.routeLookup(RouteQuery.ipv6Destination, inet6: true)
         async let ports = System.run("/usr/sbin/networksetup", ["-listallhardwareports"])
+        async let interfaces = System.run("/sbin/ifconfig", ["-a"])
         async let proxy = System.run("/usr/sbin/scutil", ["--proxy"])
         async let dns = System.run("/usr/sbin/scutil", ["--dns"])
         async let vars = System.launchctlSet()
@@ -439,6 +465,7 @@ enum Machine {
         let iface = route4r.code == 0 ? RouteParse.interfaceName(in: route4r.stdout) : nil
         let tunnel = iface.map(RouteParse.isTunnel) ?? false
         let physical = iface.map { RouteParse.isPhysical($0, hardware: hardware) } ?? false
+        let cgnatInterfaces = CarrierGradeNat.interfaces(in: (await interfaces).stdout)
         let route6r = await route6
         let iface6 = route6r.code == 0 ? RouteParse.interfaceName(in: route6r.stdout) : nil
 
@@ -452,6 +479,7 @@ enum Machine {
         report.routeInterface = iface
         report.routeIsTunnel = tunnel
         report.routeIsPhysical = physical
+        report.routeIsCarrierGradeNat = iface.map(cgnatInterfaces.contains) ?? false
         if iface == nil {
             let reason = route4r.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             report.routeError = reason.isEmpty ? "Could not read the IPv4 route." : reason
@@ -472,7 +500,7 @@ enum Machine {
         report.appleLanguages = locale.languages
         report.inputSources = locale.inputSources
 
-        guard tunnel else {
+        guard RouteQuery.probesExits(tunnel: tunnel, carrierGradeNat: report.routeIsCarrierGradeNat) else {
             report.traceSkipped = true
             return report
         }
@@ -511,12 +539,12 @@ enum Machine {
         if let remote = report.claudeRemoteIP {
             let name = RouteSocket.interface(for: remote)
             report.claudeRouteInterface = name
-            report.claudeRouteIsPhysical = name.map { RouteParse.isPhysical($0, hardware: hardware) } ?? false
+            report.claudeRouteIsPhysical = Self.street(name, hardware: hardware, carrierGrade: cgnatInterfaces)
         }
         if let remote = report.chatgptRemoteIP {
             let name = RouteSocket.interface(for: remote)
             report.chatgptRouteInterface = name
-            report.chatgptRouteIsPhysical = name.map { RouteParse.isPhysical($0, hardware: hardware) } ?? false
+            report.chatgptRouteIsPhysical = Self.street(name, hardware: hardware, carrierGrade: cgnatInterfaces)
         }
         report.claudePage = ReachParse.parse(headCr.stdout)
         report.chatgptPage = ReachParse.parse(headGr.stdout)

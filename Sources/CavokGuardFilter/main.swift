@@ -37,7 +37,9 @@ final class GuardFilter: NEFilterDataProvider {
         let token = checkToken
         checkToken = 0
         if token != 0 { CavokNotify.cancel(token) }
-        CavokNotify.post(PacketDropNote.blocked)
+        if FilterStop.stoppedOnItsOwn(reason.rawValue) {
+            CavokNotify.post(PacketDropNote.blocked)
+        }
         completionHandler()
     }
 
@@ -93,7 +95,14 @@ final class GuardFilter: NEFilterDataProvider {
         guard let pid = ProcessTable.pid(from: socket.sourceProcessAuditToken ?? socket.sourceAppAuditToken) else {
             return .allowFinal
         }
-        switch PacketDrop.protection(pid: pid, snap: ProcessTable.snap, cache: cache) {
+        let state: ProtectionState
+        if let started = ProcessTable.startTime(pid),
+           let known = cache.remembered(pid: pid, startSec: started.0, startUsec: started.1) {
+            state = known
+        } else {
+            state = PacketDrop.protection(pid: pid, snap: ProcessTable.snap, cache: cache)
+        }
+        switch state {
         case .unprotected:
             return .allowFinal
         case .unresolved:
@@ -116,7 +125,7 @@ final class GuardFilter: NEFilterDataProvider {
     }
 
     private func killIfPublicRouteLeft() {
-        guard PacketDrop.stillAllowed(RouteSocket.kind(for: nil)) == .drop else { return }
+        guard PacketDrop.quitsProcesses(RouteSocket.kind(for: nil)) else { return }
         let selfPid = getpid()
         for pid in ProcessTable.protectedPids() where pid != selfPid {
             kill(pid, SIGKILL)

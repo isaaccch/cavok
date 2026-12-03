@@ -74,6 +74,16 @@ static void cavok_arguments(int32_t pid, char *command, int command_len) {
     free(buffer);
 }
 
+int cavok_proc_start(int32_t pid, uint64_t *start_sec, uint64_t *start_usec) {
+    if (start_sec == NULL || start_usec == NULL) return -1;
+    struct proc_bsdinfo info;
+    int got = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, (int)sizeof(info));
+    if (got != (int)sizeof(info)) return -1;
+    *start_sec = info.pbi_start_tvsec;
+    *start_usec = info.pbi_start_tvusec;
+    return 0;
+}
+
 int cavok_proc_read(int32_t pid, int32_t *ppid, uint64_t *start_sec, uint64_t *start_usec, char *command, int command_len) {
     if (ppid == NULL || start_sec == NULL || start_usec == NULL || command == NULL || command_len < 2) return -1;
     struct proc_bsdinfo info;

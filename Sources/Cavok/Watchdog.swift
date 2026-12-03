@@ -46,7 +46,7 @@ final class Watchdog {
 
         let center = NSWorkspace.shared.notificationCenter
         sleepObserver = center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.onSleep()
             }
         }
@@ -73,7 +73,7 @@ final class Watchdog {
             let generation = killLoopGeneration
             killLoop = Task { @MainActor [weak self] in
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(1))
+                    try? await Task.sleep(for: .milliseconds(250))
                     guard !Task.isCancelled, let self, let store = self.store, store.guardOn, store.blockingReason != nil else { break }
                     _ = await Task.detached {
                         System.terminateProtectedProcesses(force: true)
@@ -115,15 +115,16 @@ final class Watchdog {
         let claudeRemote = store?.claudeRemoteIP
         let chatgptRemote = store?.chatgptRemoteIP
         Task.detached {
-            let probe = RouteSocket.publicRoute()
+            let grade = CarrierGradeNat.liveInterfaces()
+            let probe = RouteSocket.publicRoute(carrierGrade: grade)
             let claude = claudeRemote.flatMap { RouteSocket.interface(for: $0) }
             let chatgpt = chatgptRemote.flatMap { RouteSocket.interface(for: $0) }
             var serviceHost: String?
             var serviceInterface: String?
-            if let claude, PacketDrop.kind(interface: claude) == .physical {
+            if let claude, RouteSocket.kind(interface: claude, carrierGrade: grade) == .physical {
                 serviceHost = "claude.ai"
                 serviceInterface = claude
-            } else if let chatgpt, PacketDrop.kind(interface: chatgpt) == .physical {
+            } else if let chatgpt, RouteSocket.kind(interface: chatgpt, carrierGrade: grade) == .physical {
                 serviceHost = "chatgpt.com"
                 serviceInterface = chatgpt
             }
@@ -171,7 +172,7 @@ final class Watchdog {
 
     private func onSleep() {
         guard let store, store.guardOn else { return }
-        let labels = System.terminateProtected(force: false)
+        let labels = System.terminateProtectedThenForce(wait: 0.7)
         guard !labels.isEmpty else { return }
         store.note = "Guard quit \(Self.list(labels)) before sleep."
     }
@@ -189,7 +190,7 @@ final class Watchdog {
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.recheckEvery)
                 guard !Task.isCancelled, let self, let store = self.store else { break }
-                guard !store.busy, store.routeIsTunnel else { continue }
+                guard !store.busy, RouteQuery.probesExits(tunnel: store.routeIsTunnel, carrierGradeNat: store.routeIsCarrierGradeNat) else { continue }
                 let seen = await Machine.traceExits()
                 guard !Task.isCancelled, !store.busy else { continue }
                 if store.exitDrifted(seen) {

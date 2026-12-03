@@ -93,12 +93,18 @@ public enum ProjectSettingsScanner {
             while let item = enumerator.nextObject() as? URL {
                 let name = item.lastPathComponent
                 let depth = item.standardizedFileURL.pathComponents.count - rootDepth
-                if skipNames.contains(name) || depth > maxDepth {
+                let parent = item.deletingLastPathComponent().lastPathComponent
+                let isSettings = (name == "settings.json" || name == "settings.local.json") && parent == ".claude"
+                if skipNames.contains(name) {
                     enumerator.skipDescendants()
                     continue
                 }
-                guard name == "settings.json" || name == "settings.local.json" else { continue }
-                guard item.deletingLastPathComponent().lastPathComponent == ".claude" else { continue }
+                // Four folders under the root, then `.claude` and the settings file.
+                if depth > maxDepth && name != ".claude" && !isSettings {
+                    enumerator.skipDescendants()
+                    continue
+                }
+                guard isSettings else { continue }
                 hits.append(hit(at: item))
             }
         }

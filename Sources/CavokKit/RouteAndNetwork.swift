@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Destinations for a local routing-table lookup. These are not connections.
@@ -7,6 +8,11 @@ import Foundation
 public enum RouteQuery {
     public static let ipv4Destination = "1.1.1.1"
     public static let ipv6Destination = "2606:4700:4700::1111"
+
+    /// Exit probes run only for a tunnel that is not a 100.64 address. Wi-Fi and that address both skip them.
+    public static func probesExits(tunnel: Bool, carrierGradeNat: Bool) -> Bool {
+        tunnel && !carrierGradeNat
+    }
 }
 
 public enum RouteParse {
@@ -42,6 +48,56 @@ public enum RouteParse {
         if hardware.contains(name) { return true }
         let lower = name.lowercased()
         return lower.hasPrefix("en") || lower.hasPrefix("bridge") || lower.hasPrefix("ap")
+    }
+}
+
+/// Tailscale puts a 100.64.0.0/10 address on its `utun`. That address is not the Surfshark tunnel.
+public enum CarrierGradeNat {
+    public static func isAddress(_ address: String) -> Bool {
+        let octets = address.split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4, let first = Int(octets[0]), let second = Int(octets[1]) else { return false }
+        return first == 100 && (64...127).contains(second)
+    }
+
+    /// Interface names that currently have an IPv4 address in 100.64.0.0/10.
+    public static func liveInterfaces() -> Set<String> {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let head else { return [] }
+        defer { freeifaddrs(head) }
+        var found: Set<String> = []
+        var cursor: UnsafeMutablePointer<ifaddrs>? = head
+        while let item = cursor {
+            let info = item.pointee
+            cursor = info.ifa_next
+            guard let addr = info.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let name = String(cString: info.ifa_name)
+            var address = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &address, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil else { continue }
+            let text = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            if isAddress(text) { found.insert(name) }
+        }
+        return found
+    }
+
+    /// Interface names whose `ifconfig` section has an `inet` in 100.64.0.0/10.
+    public static func interfaces(in text: String) -> Set<String> {
+        var current = ""
+        var found: Set<String> = []
+        let regex = try? NSRegularExpression(pattern: #"inet\s+(\d{1,3}(?:\.\d{1,3}){3})"#)
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw)
+            if !line.hasPrefix("\t"), !line.hasPrefix(" "), let colon = line.firstIndex(of: ":") {
+                current = String(line[..<colon])
+                continue
+            }
+            guard let regex else { continue }
+            let range = NSRange(line.startIndex..., in: line)
+            guard let match = regex.firstMatch(in: line, range: range),
+                  let valueRange = Range(match.range(at: 1), in: line) else { continue }
+            if isAddress(String(line[valueRange])) { found.insert(current) }
+        }
+        return found
     }
 }
 

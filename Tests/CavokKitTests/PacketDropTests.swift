@@ -31,6 +31,12 @@ private func snap(_ pid: Int32, _ ppid: Int32, _ command: String, start: UInt64 
     #expect(PacketDrop.stillAllowed(.tunnel) == .allow)
     #expect(PacketDrop.stillAllowed(.physical) == .drop)
     #expect(PacketDrop.stillAllowed(.unknown) == .drop)
+    #expect(PacketDrop.quitsProcesses(.physical))
+    #expect(!PacketDrop.quitsProcesses(.unknown))
+    #expect(!PacketDrop.quitsProcesses(.tunnel))
+    #expect(RouteSocket.kind(interface: "utun4", carrierGrade: ["utun4"]) == .physical)
+    #expect(RouteSocket.kind(interface: "utun5", carrierGrade: ["utun4"]) == .tunnel)
+    #expect(RouteSocket.kind(interface: nil, carrierGrade: ["utun4"]) == .unknown)
 }
 
 @Test func descendantsOfClaudeAreProtected() {
@@ -102,6 +108,19 @@ private func snap(_ pid: Int32, _ ppid: Int32, _ command: String, start: UInt64 
     #expect(PacketDrop.protection(pid: 7, snap: { $0 == 7 ? claude : nil }, cache: cache) == .protected)
     #expect(PacketDrop.protection(pid: 7, snap: { $0 == 7 ? reused : nil }, cache: cache) == .unprotected)
     #expect(PacketDrop.protection(pid: 7, snap: { $0 == 7 ? claude : nil }, cache: cache) == .protected)
+}
+
+@Test func anUnprotectedMissIsRemembered() {
+    let cache = ProtectionCache()
+    var reads = 0
+    let lookup: (Int32) -> ProcSnap? = { pid in
+        reads += 1
+        return snap(pid, 1, "vim claude")
+    }
+    #expect(PacketDrop.protection(pid: 4, snap: lookup, cache: cache) == .unprotected)
+    #expect(reads == 1)
+    #expect(cache.remembered(pid: 4, startSec: 1, startUsec: 0) == .unprotected)
+    #expect(cache.remembered(pid: 4, startSec: 9, startUsec: 0) == nil)
 }
 
 @Test func aReusedPidDoesNotKeepTheOldRule() {

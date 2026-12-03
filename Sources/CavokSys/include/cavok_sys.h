@@ -10,6 +10,9 @@ int cavok_route_interface(const char *address, char *name, int name_len);
 /// True when a routing socket can be opened.
 bool cavok_route_socket_ok(void);
 
+/// Start time only, without the argument list. 0 on success.
+int cavok_proc_start(int32_t pid, uint64_t *start_sec, uint64_t *start_usec);
+
 /// Reads one process. `command` is the executable and its arguments, each followed by U+001F
 /// (0x1F). The trailing separator keeps a path that contains a space one token.
 int cavok_proc_read(int32_t pid, int32_t *ppid, uint64_t *start_sec, uint64_t *start_usec, char *command, int command_len);

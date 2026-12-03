@@ -61,13 +61,16 @@ final class FixStore {
     private static let pinLocKey = "cavok.pinnedLoc"
     private static let zoneKey = "cavok.previousTimeZone"
     private static let ipv6Key = "cavok.ipv6Changed"
+    private static let expectedLoc = "JP"
     nonisolated static let guardKey = "cavok.guardEnabled"
+    nonisolated static let killOnlyKey = "cavok.allowKillOnly"
     nonisolated static let rootsKey = "cavok.workspaceRoots"
 
     var rows: [FixRow.ID: FixRow]
     var note = ""
     var busy = false
     var guardOn: Bool
+    var killOnlyAllowed: Bool
     var packetDropState: PacketDropState = .off
     var workspacePaths: [String]
     let preview: Bool
@@ -84,6 +87,10 @@ final class FixStore {
 
     var routeIsTunnel: Bool {
         report.routeIsTunnel
+    }
+
+    var routeIsCarrierGradeNat: Bool {
+        report.routeIsCarrierGradeNat
     }
 
     var claudeRemoteIP: String? {
@@ -131,7 +138,7 @@ final class FixStore {
 
     var canOpen: Bool {
         if preview { return true }
-        if guardOn && !packetDropArmed { return false }
+        guard SessionGate.allowsOpen(guardOn: guardOn, packetDropArmed: packetDropArmed, killOnlyAllowed: killOnlyAllowed) else { return false }
         return SessionGate.canOpen(facts())
     }
 
@@ -148,14 +155,20 @@ final class FixStore {
         case .armed:
             "Packet drop is on. Wi-Fi and Ethernet stay closed for Claude and ChatGPT."
         case .notBundled:
-            "Packet drop is not armed. This build does not include the filter extension. Open stays off."
+            "Packet drop is not armed. This build does not include the filter extension. \(dropTail)"
         case .needsApproval:
-            "Packet drop needs your approval in System Settings. Open stays off."
+            "Packet drop needs your approval in System Settings. \(dropTail)"
         case .failed(let reason):
-            "Packet drop is not armed. \(reason.hasSuffix(".") ? reason : reason + ".") Open stays off."
+            "Packet drop is not armed. \(reason.hasSuffix(".") ? reason : reason + ".") \(dropTail)"
         case .off:
-            "Packet drop is not armed. Open stays off."
+            "Packet drop is not armed. \(dropTail)"
         }
+    }
+
+    private var dropTail: String {
+        guardOn && !packetDropArmed && killOnlyAllowed
+            ? "Kill-only mode is on: a new connection can leave on Wi-Fi in the moment before the quit lands. Keep Surfshark's Kill Switch on. Open stays on."
+            : "Open stays off."
     }
 
     var openHelp: String {
@@ -172,7 +185,7 @@ final class FixStore {
                 return "Pin the shared exit first. Open turns on after that."
             }
         }
-        return "Stays off until both exits match an allowed country on the tunnel, with no leak, leftover, or socket on Wi-Fi or Ethernet."
+        return "Stays off until both exits are Japan on the tunnel, with no leak, leftover, or socket on Wi-Fi or Ethernet."
     }
 
     init(preview: Bool = ProcessInfo.processInfo.environment["APP_SNAPSHOT"] != nil) {
@@ -182,6 +195,7 @@ final class FixStore {
             UserDefaults.standard.set(true, forKey: Self.guardKey)
         }
         guardOn = UserDefaults.standard.bool(forKey: Self.guardKey)
+        killOnlyAllowed = UserDefaults.standard.bool(forKey: Self.killOnlyKey)
         workspacePaths = Self.workspaceRoots().map(\.path)
     }
 
@@ -190,6 +204,11 @@ final class FixStore {
         UserDefaults.standard.set(on, forKey: Self.guardKey)
         watchdog?.refresh()
         dropControl?.setEnabled(on)
+    }
+
+    func setKillOnly(_ on: Bool) {
+        killOnlyAllowed = on
+        UserDefaults.standard.set(on, forKey: Self.killOnlyKey)
     }
 
     func openExtensionSettings() {
@@ -306,6 +325,7 @@ final class FixStore {
             routeIsPhysical: report.routeIsPhysical,
             routeIsTunnel: report.routeIsTunnel,
             routeInterface: report.routeInterface,
+            routeIsCarrierGradeNat: report.routeIsCarrierGradeNat,
             claudeRouteIsPhysical: report.claudeRouteIsPhysical,
             claudeRouteInterface: report.claudeRouteInterface,
             chatgptRouteIsPhysical: report.chatgptRouteIsPhysical,
@@ -314,12 +334,13 @@ final class FixStore {
             claudeLoc: report.loc,
             chatgptIP: report.chatgptIP,
             chatgptLoc: report.chatgptLoc,
+            expectedLoc: Self.expectedLoc,
             pinnedIP: UserDefaults.standard.string(forKey: Self.pinIPKey),
             socketLeak: !report.socketLeaks.isEmpty,
             shellLeftover: !report.shell.isEmpty,
             launchctlLeftover: !report.launchctl.isEmpty,
-            claudeConfigLeftover: report.configHits.contains { !$0.keys.isEmpty },
-            codexLeftover: !report.codexKeys.isEmpty,
+            claudeConfigLeftover: report.configHits.contains { !$0.keys.isEmpty || $0.error != nil },
+            codexLeftover: !report.codexKeys.isEmpty || report.codexError != nil,
             proxyLeftover: !report.proxyEnabled.isEmpty,
             ipv6RouteIsPhysical: report.ipv6RouteIsPhysical,
             ipv6RouteInterface: report.ipv6RouteInterface,
@@ -356,6 +377,10 @@ final class FixStore {
             note = blocked
                 ? "That exit is HK, CN, or MO. Cavok will not pin it."
                 : "Pin needs the same country from Claude and ChatGPT."
+            return
+        }
+        guard loc.uppercased() == Self.expectedLoc, otherLoc.uppercased() == Self.expectedLoc else {
+            note = "Cavok pins only a Japan exit."
             return
         }
         UserDefaults.standard.set(ip, forKey: Self.pinIPKey)
@@ -557,6 +582,9 @@ final class FixStore {
 
     private static func route(_ report: MachineReport) -> FixRow {
         if let interface = report.routeInterface, report.routeIsTunnel {
+            if report.routeIsCarrierGradeNat {
+                return FixRow(id: .route, title: "Tunnel route", detail: "IPv4 route is \(interface) with a 100.64 address. That is not the Surfshark tunnel.", tone: .warn, button: nil, action: nil)
+            }
             let v6 = report.ipv6RouteIsPhysical ? " IPv6 route is \(report.ipv6RouteInterface ?? "Wi-Fi")." : ""
             return FixRow(id: .route, title: "Tunnel route", detail: "IPv4 route is \(interface).\(v6)", tone: report.ipv6RouteIsPhysical ? .warn : .ok, button: nil, action: nil)
         }
@@ -575,7 +603,11 @@ final class FixStore {
             return FixRow(id: .exit, title: "Exit IP", detail: report.traceError ?? "Could not read the exit IP.", tone: .idle, button: nil, action: nil)
         }
         var parts = ["\(ip) · \(loc)."]
-        if !RegionGate.allows(loc) { parts.append("This exit is HK, CN, or MO.") }
+        if !RegionGate.allows(loc) {
+            parts.append("This exit is HK, CN, or MO.")
+        } else if loc.uppercased() != expectedLoc {
+            parts.append("This exit is not Japan.")
+        }
         if let other = report.chatgptIP, other != ip { parts.append("ChatGPT's address is \(other).") }
         if let otherLoc = report.chatgptLoc, report.chatgptIP != nil, otherLoc.uppercased() != loc.uppercased() {
             parts.append("ChatGPT's country is \(otherLoc).")
@@ -607,7 +639,11 @@ final class FixStore {
             return FixRow(id: .chatgpt, title: "ChatGPT exit", detail: report.chatgptError ?? "Could not read the ChatGPT exit.", tone: .idle, button: nil, action: nil)
         }
         var parts = ["\(ip) · \(loc)."]
-        if !RegionGate.allows(loc) { parts.append("This exit is HK, CN, or MO.") }
+        if !RegionGate.allows(loc) {
+            parts.append("This exit is HK, CN, or MO.")
+        } else if loc.uppercased() != expectedLoc {
+            parts.append("This exit is not Japan.")
+        }
         if let claudeIP = report.ip, claudeIP != ip { parts.append("Claude's address is \(claudeIP).") }
         if let claudeLoc = report.loc, report.ip != nil, claudeLoc.uppercased() != loc.uppercased() {
             parts.append("Claude's country is \(claudeLoc).")
@@ -681,11 +717,14 @@ final class FixStore {
         guard let ip = report.ip, let loc = report.loc else { return false }
         guard report.chatgptIP == ip, let other = report.chatgptLoc else { return false }
         guard loc.uppercased() == other.uppercased() else { return false }
-        return RegionGate.allows(loc)
+        guard loc.uppercased() == expectedLoc, RegionGate.allows(loc) else { return false }
+        guard !report.routeIsCarrierGradeNat else { return false }
+        return true
     }
 
     private static func exitTone(ip: String, loc: String, otherIP: String?, otherLoc: String?, pinned: String?) -> Tone {
         if !RegionGate.allows(loc) { return .warn }
+        if loc.uppercased() != expectedLoc { return .warn }
         if let pinned, pinned != ip { return .warn }
         if let otherIP, otherIP != ip { return .warn }
         if let otherLoc, otherLoc.uppercased() != loc.uppercased() { return .warn }
@@ -706,6 +745,7 @@ final class FixStore {
         let names = Dictionary(grouping: report.shell, by: \.file)
         let parts = ShellCleaner.fileNames.compactMap { file -> String? in
             guard let hits = names[file], !hits.isEmpty else { return nil }
+            if hits.allSatisfy({ $0.name == "unreadable" }) { return "\(file) could not be read" }
             let unique = Array(Set(hits.map(\.name))).sorted().joined(separator: ", ")
             return "\(file) sets \(unique)"
         }
@@ -799,9 +839,9 @@ final class FixStore {
 
     private static func ipv6Leaked(_ report: MachineReport) -> Bool {
         func bad(_ result: IPv6HostResult, v4: String?) -> Bool {
-            guard result.ip != nil else { return false }
-            if let loc = result.loc, RegionGate.blocked.contains(loc.uppercased()) { return true }
-            if let v4, !v4.isEmpty, result.loc?.uppercased() != v4.uppercased() { return true }
+            guard result.ip != nil, let loc = result.loc, !loc.isEmpty else { return false }
+            if RegionGate.blocked.contains(loc.uppercased()) { return true }
+            if let v4, !v4.isEmpty, loc.uppercased() != v4.uppercased() { return true }
             return false
         }
         if bad(report.ipv6Claude, v4: report.loc) || bad(report.ipv6ChatGPT, v4: report.chatgptLoc) { return true }

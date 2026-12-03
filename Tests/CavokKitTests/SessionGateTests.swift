@@ -223,3 +223,74 @@ private func japanExit() -> ExitReading {
     #expect(RouteParse.isPhysical("en0", hardware: ["en0"]))
     #expect(!RouteParse.isPhysical("utun4", hardware: ["en0"]))
 }
+
+@Test func killOnlyNeedsGuardAlreadyOffOrAnExplicitOptIn() {
+    #expect(SessionGate.allowsOpen(guardOn: false, packetDropArmed: false, killOnlyAllowed: false))
+    #expect(SessionGate.allowsOpen(guardOn: true, packetDropArmed: false, killOnlyAllowed: true))
+    #expect(SessionGate.allowsOpen(guardOn: true, packetDropArmed: true, killOnlyAllowed: false))
+    #expect(!SessionGate.allowsOpen(guardOn: true, packetDropArmed: false, killOnlyAllowed: false))
+}
+
+@Test func expectedCountryBlocksAnAnsweredExitInAnotherCountry() {
+    var facts = sharedExit()
+    facts.pinnedIP = "93.118.41.99"
+    facts.expectedLoc = "jp"
+    #expect(SessionGate.blockingReason(facts) == nil)
+    #expect(SessionGate.canOpen(facts))
+
+    facts.claudeLoc = "US"
+    facts.chatgptLoc = "US"
+    #expect(SessionGate.blockingReason(facts) == "Claude's exit is US, not jp.")
+    #expect(!SessionGate.canOpen(facts))
+
+    facts.claudeLoc = "JP"
+    facts.chatgptLoc = "US"
+    facts.chatgptIP = "8.8.8.8"
+    #expect(SessionGate.blockingReason(facts) == "ChatGPT's exit is US, not jp.")
+    #expect(!SessionGate.canOpen(facts))
+}
+
+@Test func ipv6WithoutACountryDoesNotQuit() {
+    var facts = sharedExit()
+    facts.pinnedIP = "93.118.41.99"
+    facts.ipv6Hosts = [
+        SessionFacts.IPv6Sighting(host: "claude.ai", loc: nil, ipv4Loc: "JP"),
+    ]
+    #expect(SessionGate.blockingReason(facts) == nil)
+    #expect(SessionGate.canOpen(facts))
+}
+
+@Test func carrierGradeNatSkipsExitProbes() {
+    #expect(!RouteQuery.probesExits(tunnel: true, carrierGradeNat: true))
+    #expect(RouteQuery.probesExits(tunnel: true, carrierGradeNat: false))
+    #expect(!RouteQuery.probesExits(tunnel: false, carrierGradeNat: false))
+    #expect(!FilterStop.stoppedOnItsOwn(1))
+    #expect(!FilterStop.stoppedOnItsOwn(5))
+    #expect(!FilterStop.stoppedOnItsOwn(9))
+    #expect(!FilterStop.stoppedOnItsOwn(10))
+    #expect(FilterStop.stoppedOnItsOwn(2))
+    #expect(FilterStop.stoppedOnItsOwn(17))
+}
+
+@Test func carrierGradeNatInterfaceIsNotTheTunnel() {
+    let text = """
+    utun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1280
+    \tinet 100.73.214.121 --> 100.73.214.121 netmask 0xffffffff
+    utun5: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1364
+    \tinet 10.12.133.126 --> 10.12.133.126 netmask 0xfffffffe
+    """
+    #expect(CarrierGradeNat.interfaces(in: text) == ["utun4"])
+    #expect(CarrierGradeNat.isAddress("100.64.0.0"))
+    #expect(CarrierGradeNat.isAddress("100.127.255.255"))
+    #expect(!CarrierGradeNat.isAddress("100.63.255.255"))
+    #expect(!CarrierGradeNat.isAddress("100.128.0.0"))
+    #expect(!CarrierGradeNat.isAddress("10.12.133.126"))
+
+    var facts = sharedExit()
+    facts.routeIsCarrierGradeNat = true
+    facts.routeInterface = "utun4"
+    facts.claudeIP = nil
+    facts.chatgptIP = nil
+    #expect(SessionGate.blockingReason(facts) == "The route is utun4 with a 100.64 address, not the tunnel.")
+    #expect(!SessionGate.canOpen(facts))
+}

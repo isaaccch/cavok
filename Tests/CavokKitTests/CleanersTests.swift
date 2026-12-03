@@ -19,6 +19,15 @@ import Testing
     #expect(ShellCleaner.hits(in: edit.text, file: ".zshrc").isEmpty)
 }
 
+@Test func unreadableShellFileIsALeftover() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("cavok-zshrc-\(UUID().uuidString)")
+    try Data([0xFF, 0xFE, 0x80]).write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+    #expect(ShellCleaner.hits(at: url, file: ".zshrc") == [ShellHit(file: ".zshrc", name: "unreadable")])
+    let missing = url.deletingLastPathComponent().appendingPathComponent("cavok-missing-\(UUID().uuidString)")
+    #expect(ShellCleaner.hits(at: missing, file: ".zshrc").isEmpty)
+}
+
 @Test func settingsKeepOfficialTokenAndDropRelay() throws {
     let relay = Data(#"""
     {"env":{"ANTHROPIC_BASE_URL":"https://relay.example","ANTHROPIC_AUTH_TOKEN":"sk-relay","HTTPS_PROXY":"http://127.0.0.1:1"},"theme":"dark"}

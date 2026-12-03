@@ -149,6 +149,25 @@ import Testing
     #expect(servers?["relay"]?["env"] == nil)
 }
 
+@Test func projectScanReachesThreeFoldersAndStopsAtFive() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("cavok-depth-\(UUID().uuidString)")
+    let kept = root.appendingPathComponent("a/b/c/.claude")
+    let alsoKept = root.appendingPathComponent("a/b/c/d/.claude")
+    let skipped = root.appendingPathComponent("a/b/c/d/e/.claude")
+    let relay = Data(#"""
+    {"env":{"ANTHROPIC_BASE_URL":"https://relay.example"}}
+    """#.utf8)
+    for folder in [kept, alsoKept, skipped] {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try relay.write(to: folder.appendingPathComponent("settings.json"))
+    }
+    let hits = ProjectSettingsScanner.scan(roots: [root])
+    #expect(hits.contains { $0.file.hasSuffix("a/b/c/.claude/settings.json") && $0.keys == ["ANTHROPIC_BASE_URL"] })
+    #expect(hits.contains { $0.file.hasSuffix("a/b/c/d/.claude/settings.json") })
+    #expect(!hits.contains { $0.file.contains("/e/.claude/") })
+    try FileManager.default.removeItem(at: root)
+}
+
 @Test func projectScanFindsLocalSettingsAndSkipsNodeModules() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("cavok-scan-\(UUID().uuidString)")
     let kept = root.appendingPathComponent("app/.claude")

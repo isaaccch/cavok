@@ -19,22 +19,39 @@ public enum RouteSocket {
         return text.isEmpty ? nil : text
     }
 
-    /// Interface for `1.1.1.1`, and whether that interface is Wi-Fi or Ethernet.
-    /// One lookup. Unknown is not physical: a failed read must not quit anything.
-    public static func publicRoute() -> (interface: String?, physical: Bool) {
+    /// Interface for `1.1.1.1`, and whether that interface is a street door.
+    /// A 100.64 address counts. Unknown is not physical: a failed read must not quit anything.
+    public static func publicRoute(carrierGrade: Set<String>? = nil) -> (interface: String?, physical: Bool) {
+        let grade = carrierGrade ?? CarrierGradeNat.liveInterfaces()
         let name = interface(for: publicDestination)
-        return (name, PacketDrop.kind(interface: name) == .physical)
+        return (name, kind(interface: name, carrierGrade: grade) == .physical)
     }
 
     /// Route kind for a destination. A missing literal uses the public address, the same lookup as `route -n get 1.1.1.1`.
+    /// A `utun` with a 100.64 address is physical.
     public static func kind(for address: String?) -> PacketDrop.RouteKind {
         if let address, PacketDrop.isLoopbackAddress(address) { return .loopback }
         let literal = address.flatMap { PacketDrop.isIPLiteral($0) ? $0 : nil } ?? publicDestination
-        return PacketDrop.kind(interface: interface(for: literal))
+        return kind(interface: interface(for: literal), carrierGrade: CarrierGradeNat.liveInterfaces())
+    }
+
+    /// `nil` is unknown. A name in `carrierGrade` is physical even when the name is `utun`.
+    public static func kind(interface name: String?, carrierGrade: Set<String>) -> PacketDrop.RouteKind {
+        guard let name else { return .unknown }
+        if carrierGrade.contains(name) { return .physical }
+        return PacketDrop.kind(interface: name)
     }
 }
 
 public enum ProcessTable {
+    /// Start time only. Used to reuse a cached protect decision without reading arguments.
+    public static func startTime(_ pid: Int32) -> (UInt64, UInt64)? {
+        var sec: UInt64 = 0
+        var usec: UInt64 = 0
+        guard cavok_proc_start(pid, &sec, &usec) == 0 else { return nil }
+        return (sec, usec)
+    }
+
     public static func snap(_ pid: Int32) -> ProcSnap? {
         var ppid: Int32 = 0
         var startSec: UInt64 = 0

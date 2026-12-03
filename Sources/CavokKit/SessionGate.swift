@@ -16,6 +16,7 @@ public struct SessionFacts: Equatable, Sendable {
     public var routeIsPhysical: Bool
     public var routeIsTunnel: Bool
     public var routeInterface: String?
+    public var routeIsCarrierGradeNat: Bool
     public var claudeRouteIsPhysical: Bool
     public var claudeRouteInterface: String?
     public var chatgptRouteIsPhysical: Bool
@@ -24,6 +25,7 @@ public struct SessionFacts: Equatable, Sendable {
     public var claudeLoc: String?
     public var chatgptIP: String?
     public var chatgptLoc: String?
+    public var expectedLoc: String?
     public var pinnedIP: String?
     public var socketLeak: Bool
     public var shellLeftover: Bool
@@ -39,6 +41,7 @@ public struct SessionFacts: Equatable, Sendable {
         routeIsPhysical: Bool = false,
         routeIsTunnel: Bool = false,
         routeInterface: String? = nil,
+        routeIsCarrierGradeNat: Bool = false,
         claudeRouteIsPhysical: Bool = false,
         claudeRouteInterface: String? = nil,
         chatgptRouteIsPhysical: Bool = false,
@@ -47,6 +50,7 @@ public struct SessionFacts: Equatable, Sendable {
         claudeLoc: String? = nil,
         chatgptIP: String? = nil,
         chatgptLoc: String? = nil,
+        expectedLoc: String? = nil,
         pinnedIP: String? = nil,
         socketLeak: Bool = false,
         shellLeftover: Bool = false,
@@ -61,6 +65,7 @@ public struct SessionFacts: Equatable, Sendable {
         self.routeIsPhysical = routeIsPhysical
         self.routeIsTunnel = routeIsTunnel
         self.routeInterface = routeInterface
+        self.routeIsCarrierGradeNat = routeIsCarrierGradeNat
         self.claudeRouteIsPhysical = claudeRouteIsPhysical
         self.claudeRouteInterface = claudeRouteInterface
         self.chatgptRouteIsPhysical = chatgptRouteIsPhysical
@@ -69,6 +74,7 @@ public struct SessionFacts: Equatable, Sendable {
         self.claudeLoc = claudeLoc
         self.chatgptIP = chatgptIP
         self.chatgptLoc = chatgptLoc
+        self.expectedLoc = expectedLoc
         self.pinnedIP = pinnedIP
         self.socketLeak = socketLeak
         self.shellLeftover = shellLeftover
@@ -141,6 +147,10 @@ public enum SessionGate {
             let name = facts.routeInterface ?? "Wi-Fi"
             return "The IPv4 route is \(name), not the tunnel."
         }
+        if facts.routeIsCarrierGradeNat {
+            let name = facts.routeInterface ?? "an interface"
+            return "The route is \(name) with a 100.64 address, not the tunnel."
+        }
         if facts.claudeRouteIsPhysical {
             let name = facts.claudeRouteInterface ?? "Wi-Fi"
             return "The route to claude.ai is \(name), not the tunnel."
@@ -154,6 +164,14 @@ public enum SessionGate {
         }
         if let loc = facts.chatgptLoc, facts.chatgptIP != nil, !RegionGate.allows(loc) {
             return "ChatGPT's exit is \(loc)."
+        }
+        if let expected = facts.expectedLoc {
+            if let loc = facts.claudeLoc, facts.claudeIP != nil, loc.uppercased() != expected.uppercased() {
+                return "Claude's exit is \(loc), not \(expected)."
+            }
+            if let loc = facts.chatgptLoc, facts.chatgptIP != nil, loc.uppercased() != expected.uppercased() {
+                return "ChatGPT's exit is \(loc), not \(expected)."
+            }
         }
         if let pinned = facts.pinnedIP {
             if let ip = facts.claudeIP, ip != pinned {
@@ -205,9 +223,15 @@ public enum SessionGate {
         return true
     }
 
+    /// With Guard on and no packet drop armed, Open stays off unless kill-only mode was opted into.
+    public static func allowsOpen(guardOn: Bool, packetDropArmed: Bool, killOnlyAllowed: Bool) -> Bool {
+        !guardOn || packetDropArmed || killOnlyAllowed
+    }
+
     private static func ipv6Leak(_ host: SessionFacts.IPv6Sighting) -> Bool {
-        if let loc = host.loc, RegionGate.blocked.contains(loc.uppercased()) { return true }
-        if let ipv4 = host.ipv4Loc, !ipv4.isEmpty, host.loc?.uppercased() != ipv4.uppercased() { return true }
+        guard let loc = host.loc, !loc.isEmpty else { return false }
+        if RegionGate.blocked.contains(loc.uppercased()) { return true }
+        if let ipv4 = host.ipv4Loc, !ipv4.isEmpty, loc.uppercased() != ipv4.uppercased() { return true }
         return false
     }
 }

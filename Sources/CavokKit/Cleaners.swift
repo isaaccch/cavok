@@ -101,6 +101,16 @@ public enum ShellCleaner {
         return ShellEdit(text: restoredNewline, removed: removed)
     }
 
+    /// A file that exists but is not UTF-8 is one hit named `unreadable`. A missing file is no hit.
+    public static func hits(at url: URL, file: String) -> [ShellHit] {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { return [] }
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            return [ShellHit(file: file, name: "unreadable")]
+        }
+        return hits(in: text, file: file)
+    }
+
     public static func hits(in text: String, file: String) -> [ShellHit] {
         text.split(separator: "\n", omittingEmptySubsequences: false).compactMap { raw in
             let line = String(raw)

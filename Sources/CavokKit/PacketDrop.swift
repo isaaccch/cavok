@@ -17,6 +17,17 @@ public struct ProcSnap: Equatable, Sendable {
     }
 }
 
+public enum FilterStop {
+    /// True when the filter stopped by itself. False for a user or app turning it off.
+    /// Raw values are `NEProviderStopReason`: 1 user, 5 provider disabled, 9 configuration disabled, 10 removed.
+    public static func stoppedOnItsOwn(_ raw: Int) -> Bool {
+        switch raw {
+        case 1, 5, 9, 10: return false
+        default: return true
+        }
+    }
+}
+
 public enum PacketDropNote {
     public static let ready = "com.isaaccheung.cavok.packet-drop-ready"
     public static let blocked = "com.isaaccheung.cavok.packet-drop-blocked"
@@ -87,6 +98,11 @@ public enum PacketDrop {
         }
     }
 
+    /// Kill running apps only when the lookup names a physical interface. A failed lookup stays a socket drop.
+    public static func quitsProcesses(_ route: RouteKind) -> Bool {
+        route == .physical
+    }
+
     /// This pid, or an ancestor before pid 1, matches Guard's process list.
     /// An ancestor is not protected merely because a child matched.
     public static func isProtected(pid: Int32, snaps: [Int32: ProcSnap]) -> Bool {
@@ -101,8 +117,8 @@ public enum PacketDrop {
 
     /// One pid and its parents, without a full process table.
     /// A hop that cannot be read is unresolved and is not cached.
-    /// A walk that reaches pid 1 is unprotected and is not cached.
-    /// Only a protected hit is stored, keyed by pid and start time.
+    /// A walk that reaches pid 1 is unprotected and is cached for that start time.
+    /// A protected hit is stored, keyed by pid and start time.
     public static func protection(
         pid: Int32,
         snap: (Int32) -> ProcSnap?,
@@ -121,6 +137,7 @@ public enum PacketDrop {
             }
             current = info.ppid
         }
+        cache.storeUnprotected(chain)
         return .unprotected
     }
 }
@@ -158,11 +175,32 @@ public final class ProtectionCache: @unchecked Sendable {
         return answer
     }
 
+    /// Cached answer for this pid and start time. Nil when this start has not been judged.
+    public func remembered(pid: Int32, startSec: UInt64, startUsec: UInt64) -> ProtectionState? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let hit = byPid[pid], hit.startSec == startSec, hit.startUsec == startUsec else { return nil }
+        return hit.protected ? .protected : .unprotected
+    }
+
     func protectedHit(pid: Int32, startSec: UInt64, startUsec: UInt64) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard let hit = byPid[pid], hit.protected else { return false }
         return hit.startSec == startSec && hit.startUsec == startUsec
+    }
+
+    func storeUnprotected(_ chain: [(pid: Int32, startSec: UInt64, startUsec: UInt64)]) {
+        lock.lock()
+        defer { lock.unlock() }
+        for item in chain {
+            byPid[item.pid] = ProtectedStamp(
+                pid: item.pid,
+                startSec: item.startSec,
+                startUsec: item.startUsec,
+                protected: false
+            )
+        }
     }
 
     func storeProtected(_ chain: [(pid: Int32, startSec: UInt64, startUsec: UInt64)]) {

@@ -23,15 +23,23 @@ final class PacketDropControl: NSObject, OSSystemExtensionRequestDelegate {
     private var generation = 0
     private var readyToken: Int32 = 0
     private var blockedToken: Int32 = 0
+    /// A blocked notice after this app turns the filter off is not a crash. Cleared when the filter reports ready.
+    private var suppressBlocked = false
     var onChange: ((PacketDropState) -> Void)?
 
     override init() {
         super.init()
         readyToken = CavokNotify.listen(PacketDropNote.ready) { [weak self] _ in
-            Task { @MainActor in self?.setState(.armed) }
+            Task { @MainActor in
+                self?.suppressBlocked = false
+                self?.setState(.armed)
+            }
         }
         blockedToken = CavokNotify.listen(PacketDropNote.blocked) { [weak self] _ in
-            Task { @MainActor in self?.setState(.failed("The filter stopped.")) }
+            Task { @MainActor in
+                guard let self, !self.suppressBlocked else { return }
+                self.setState(.failed("The filter stopped."))
+            }
         }
     }
 
@@ -46,6 +54,7 @@ final class PacketDropControl: NSObject, OSSystemExtensionRequestDelegate {
         generation += 1
         let generation = generation
         guard on else {
+            suppressBlocked = true
             save(enabled: false, generation: generation)
             return
         }
